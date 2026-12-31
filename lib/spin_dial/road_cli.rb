@@ -29,7 +29,7 @@ module SpinDial
       cli.command("dial on", "Turn a feature flag on for everyone") do |args| # strict: allow CLI registration
         run_toggle(target, :on, args, out:, err:)
       end
-      cli.command("dial off", "Turn a feature flag off for nobody") do |args| # strict: allow CLI registration
+      cli.command("dial off", "Turn a feature flag off for everyone") do |args| # strict: allow CLI registration
         run_toggle(target, :off, args, out:, err:)
       end
       nil
@@ -57,11 +57,15 @@ module SpinDial
     def self.run_list(target, args, out:, err:)
       return usage(err, "usage: dial list") unless args.empty?
 
+      read = false
       with_dial(target) do |dial|
-        dial.reload!
-        dial.list.each { |state| out.puts state.summary } # strict: allow output stream
+        read = dial.reload!
+        dial.list.each { |state| out.puts state.summary } if read # strict: allow output stream
       end
-      0
+      return 0 if read
+
+      err.puts "the flags could not be read" # strict: allow error stream
+      1
     end
     private_class_method :run_list
 

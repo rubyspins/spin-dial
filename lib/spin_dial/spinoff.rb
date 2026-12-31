@@ -76,8 +76,8 @@ module SpinDial
 
     def write_allow(flag, actor_id)
       with_flag_lock(flag) do
+        # Only for a flag without a row: one that was turned off stays off.
         @db[FLAGS_TABLE].insert_conflict.insert(flag:, mode: FlagState::PARTIAL, percent_bps: 0) # strict: allow Spinoff dataset write
-        @db[FLAGS_TABLE].where(flag:, mode: FlagState::OFF).update(mode: FlagState::PARTIAL) # strict: allow Spinoff dataset write
         @db[ALLOWS_TABLE].insert_conflict.insert(flag:, actor_id:) # strict: allow Spinoff dataset write
       end
       nil

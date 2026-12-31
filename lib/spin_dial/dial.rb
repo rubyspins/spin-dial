@@ -21,66 +21,87 @@ module SpinDial
       @snapshot = EMPTY_SNAPSHOT
       @loaded_at = -1.0
       @pid = Process.pid
-      @error_reported = false
+      @failing = false
     end
 
+    # While one thread reloads, the others go on with the flags they have.
     def current
-      pid = Process.pid
-      now = current_time
-      return @snapshot if @pid == pid && @loaded_at >= 0.0 && (now - @loaded_at) < @refresh_seconds
+      return @snapshot if fresh?
+      return @snapshot unless take_lock
 
-      @lock.synchronize do
-        reset_after_fork(pid) if @pid != pid
-        now_locked = current_time
-        reload_unlocked(now_locked) if @loaded_at < 0.0 || (now_locked - @loaded_at) >= @refresh_seconds
-        @snapshot
+      error = nil
+      begin
+        reset_after_fork
+        error = reload_unlocked unless fresh?
+      ensure
+        @lock.unlock
       end
+      report(error) unless error.nil?
+      @snapshot
     end
 
+    # Reads the store now. Says whether that worked.
     def reload!
-      @lock.synchronize do
-        reset_after_fork(Process.pid) if @pid != Process.pid
-        reload_unlocked(current_time)
+      error = @lock.synchronize do
+        reset_after_fork
+        reload_unlocked
       end
-      nil
+      report(error) unless error.nil?
+      !@failing
     end
 
     private
+
+    def fresh? = @pid == Process.pid && @loaded_at >= 0.0 && (current_time - @loaded_at) < @refresh_seconds
+
+    # False when another thread is reloading and there are flags to go on with.
+    def take_lock
+      return true if @lock.try_lock
+      return false if @pid == Process.pid && !@snapshot.equal?(EMPTY_SNAPSHOT)
+
+      @lock.lock
+      true
+    end
 
     def current_time
       @clock.now_s.to_f # strict: allow injectable clock
     end
 
-    def reset_after_fork(pid)
-      @pid = pid
+    def reset_after_fork
+      return nil if @pid == Process.pid
+
+      @pid = Process.pid
       @loaded_at = -1.0
-      @error_reported = false
+      @failing = false
       nil
     end
 
-    def reload_unlocked(now)
-      fresh = Snapshot.new
-      @store.load_into(fresh) # strict: allow store adapter dispatch
-      @snapshot = fresh
-      @loaded_at = now
-      @error_reported = false
+    # Gives the error that is still to be reported: the first of an outage.
+    def reload_unlocked
+      loaded = Snapshot.new
+      @store.load_into(loaded) # strict: allow store adapter dispatch
+      @snapshot = loaded
+      @failing = false
       nil
     rescue StandardError => e
-      @loaded_at = now
-      report_store_error(e)
-      nil
+      reported = @failing
+      @failing = true
+      reported ? nil : e
+    ensure
+      @loaded_at = current_time
     end
 
-    def report_store_error(error)
-      return nil if @error_reported
-
-      @error_reported = true
+    # Outside the lock, and without letting a broken callback fail a check.
+    def report(error)
       if @on_error.nil?
         fallback = @snapshot.equal?(EMPTY_SNAPSHOT) ? "off" : "last known flags"
         warn "spin-dial: store read failed (#{error.class}: #{error.message}); using #{fallback}"
       else
         @on_error.call(error) # strict: allow user error callback
       end
+      nil
+    rescue StandardError => e
+      warn "spin-dial: on_error failed (#{e.class}: #{e.message})"
       nil
     end
   end
@@ -148,10 +169,8 @@ module SpinDial
 
     def disallow(flag, actor) = update_actor(flag, actor, :disallow)
 
-    def reload!
-      @cache.reload!
-      true
-    end
+    # Reads the store now, and says whether that worked.
+    def reload! = @cache.reload!
 
     private
 

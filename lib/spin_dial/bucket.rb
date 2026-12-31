@@ -12,7 +12,7 @@ module SpinDial
     def self.for(flag, actor)
       flag_str = normalize_flag(flag)
       actor_str = normalize_actor_id(actor)
-      crc = Zlib.crc32("#{flag_str}:#{actor_str}".b).to_i # strict: allow Zlib.crc32 returns Integer
+      crc = Zlib.crc32("#{flag_str.b}:#{actor_str.b}").to_i # strict: allow Zlib.crc32 returns Integer
       crc % SCALE
     end
 

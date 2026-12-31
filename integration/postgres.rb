@@ -52,6 +52,8 @@ after_dis = dial_a.status("new_editor")
 dial_a.off("new_editor")
 clock_b.advance(5.0)
 puts "pg_off_wins=#{!after_dis.allowed_ids.include?("501")},#{dial_b.on?("new_editor", 42)},#{dial_b.on?("new_editor", 502)}"
+dial_a.allow("new_editor", 777)
+puts "postgres_allow_after_off=#{dial_a.on?("new_editor", 777)},#{dial_a.on?("new_editor", 42)}"
 
 db_a.close
 db_b.close

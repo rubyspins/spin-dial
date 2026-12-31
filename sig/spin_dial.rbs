@@ -124,14 +124,16 @@ module SpinDial
 
     def initialize: (untyped store, refresh_seconds: Float, clock: untyped, ?on_error: untyped) -> void
     def current: () -> Snapshot
-    def reload!: () -> nil
+    def reload!: () -> bool
 
     private
 
+    def fresh?: () -> bool
+    def take_lock: () -> bool
     def current_time: () -> Float
-    def reset_after_fork: (Integer pid) -> nil
-    def reload_unlocked: (Float now) -> nil
-    def report_store_error: (StandardError error) -> nil
+    def reset_after_fork: () -> nil
+    def reload_unlocked: () -> StandardError?
+    def report: (StandardError error) -> nil
   end
 
   class Dial

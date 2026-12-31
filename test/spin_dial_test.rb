@@ -132,7 +132,12 @@ puts "dist_9999=#{c9999} dist_100=#{c100} no_actor_at_100=#{dial.on?("new_editor
 # 3. Rule precedence: off wins, then allowed, then percentage; no actor requires on-for-everyone
 dial.off("new_editor")
 dial.allow("new_editor", 42)
+puts "allow_after_off=#{dial.on?("new_editor", 42)}"
+dial.set("new_editor", percent: 0)
 puts "after_allow=#{dial.on?("new_editor", 42)},#{dial.on?("new_editor", "42")},#{dial.on?("new_editor")},#{dial.on?("new_editor", 99)}"
+unset = SpinDial.new(SpinDial.memory_store, flags: %w[new_editor])
+unset.allow("new_editor", 42)
+puts "allow_on_unset=#{unset.on?("new_editor", 42)},#{unset.on?("new_editor", 99)}"
 
 dial.off("new_editor")
 puts "off_beats_allow=#{dial.on?("new_editor", 42)},#{dial.on?("new_editor")}"
@@ -198,6 +203,36 @@ flaky.failing = false
 outage_clock.advance(5.0)
 puts "outage_recovered_again=#{resilient.on?("new_editor", 1)}"
 
+# A broken callback fails no check, and reload! says whether it worked
+flaky.failing = true
+broken = SpinDial.new(flaky, flags: %w[new_editor], on_error: ->(_e) { raise ArgumentError, "mine" })
+puts "broken_callback=#{broken.on?("new_editor", 1)} reload=#{broken.reload!}"
+flaky.failing = false
+puts "reload_again=#{broken.reload!}"
+
+# While one thread waits for a slow store, the others go on with what they have
+class SlowStore
+  attr_accessor :delay
+
+  def initialize = @delay = 0.0
+
+  def load_into(snapshot)
+    sleep @delay
+    snapshot.put(SpinDial::FlagState.new(flag: "new_editor", mode: SpinDial::FlagState::ON))
+  end
+end
+slow = SlowStore.new
+slow_clock = SpinDial::ManualClock.new(0.0)
+waiting = SpinDial.new(slow, flags: %w[new_editor], clock: slow_clock)
+waiting.on?("new_editor")
+slow_clock.advance(10.0)
+slow.delay = 1.0
+loader = Thread.new { waiting.on?("new_editor") }
+sleep 0.2
+started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+answer = waiting.on?("new_editor")
+puts "others_go_on=#{answer},#{Process.clock_gettime(Process::CLOCK_MONOTONIC) - started < 0.5},#{loader.value}"
+
 # 6. Concurrent threads: two changes at once both survive
 t_store = SpinDial.memory_store
 t_dial = SpinDial.new(t_store, flags: %w[new_editor], refresh_seconds: 0.0)
@@ -238,6 +273,14 @@ SpinDial::RoadCLI.register(conn_cli, connector, out: conn_out, err: conn_err)
 cc1 = conn_cli.run("dial set", %w[new_editor 10])
 cc2 = conn_cli.run("dial list", [])
 puts "cli_conn=#{cc1},#{cc2} opens=#{connector.opens} closes=#{connector.closes} out=#{conn_out.lines.join(" | ")}"
+
+down_store = FlakyStore.new(SpinDial.memory_store)
+down_store.failing = true
+down_cli = FakeCLI.new
+down_out = CaptureIO.new
+down_err = CaptureIO.new
+SpinDial::RoadCLI.register(down_cli, SpinDial.new(down_store, flags: %w[new_editor], on_error: ->(e) { e }), out: down_out, err: down_err)
+puts "cli_down=#{down_cli.run("dial list", [])} out=#{down_out.lines.length} err=#{down_err.lines.join}"
 
 # 8. Validation guards
 puts "guard_unknown=#{refusal { dial.on?("typo", 1) }}"

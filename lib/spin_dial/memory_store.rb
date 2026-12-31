@@ -69,9 +69,11 @@ module SpinDial
 
     def write_allow(flag, actor_id)
       @lock.synchronize do
+        # A flag that was turned off stays off: the person counts once it is set again.
+        fresh = !@records.key?(flag)
         rec = record_for(flag)
         rec.allowed[actor_id] = true
-        rec.mode = FlagState::PARTIAL if rec.mode == FlagState::OFF
+        rec.mode = FlagState::PARTIAL if fresh
       end
       nil
     end
