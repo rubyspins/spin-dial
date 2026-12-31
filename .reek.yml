@@ -5,6 +5,8 @@ exclude_paths:
 detectors:
   LongParameterList:
     max_params: 7
+  TooManyInstanceVariables:
+    max_instance_variables: 9
   BooleanParameter:
     enabled: false
   MissingSafeMethod:
