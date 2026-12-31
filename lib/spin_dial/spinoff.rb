@@ -49,10 +49,12 @@ module SpinDial
     def read_count = @lock.synchronize { @read_count }
 
     def load_into(snapshot)
-      @lock.synchronize { @read_count += 1 }
-      flags_rows = @db[FLAGS_TABLE].select(:flag, :mode, :percent_bps).all # strict: allow Spinoff dataset read
-      allow_rows = @db[ALLOWS_TABLE].select(:flag, :actor_id).all # strict: allow Spinoff dataset read
-      populate_snapshot(snapshot, flags_rows, allow_rows)
+      @lock.synchronize do
+        @read_count += 1
+        flags_rows = @db[FLAGS_TABLE].select(:flag, :mode, :percent_bps).all # strict: allow Spinoff dataset read
+        allow_rows = @db[ALLOWS_TABLE].select(:flag, :actor_id).all # strict: allow Spinoff dataset read
+        populate_snapshot(snapshot, flags_rows, allow_rows)
+      end
       nil
     end
 
@@ -103,9 +105,11 @@ module SpinDial
     def with_flag_lock(flag)
       attempts = 0
       loop do
-        return @db.transaction(immediate: true) do # strict: allow Spinoff transaction
-          @db.advisory_lock("spin_dial.#{flag}") # strict: allow Spinoff advisory lock
-          yield
+        return @lock.synchronize do
+          @db.transaction(immediate: true) do # strict: allow Spinoff transaction
+            @db.advisory_lock("spin_dial.#{flag}") # strict: allow Spinoff advisory lock
+            yield
+          end
         end
       rescue Spinoff::DatabaseBusy
         attempts += 1
