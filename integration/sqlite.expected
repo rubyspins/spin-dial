@@ -4,4 +4,5 @@ conn_b_initial=false
 conn_b_before=false
 conn_b_after=true
 concurrent_survive=true
+disallow_and_off=true,false
 closed_before_load=false errs=1

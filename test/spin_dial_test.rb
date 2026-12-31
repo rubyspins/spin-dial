@@ -47,6 +47,25 @@ class CaptureIO
   def puts(text) = @lines << text.to_s
 end
 
+class DialConnector
+  attr_reader :opens, :closes
+
+  def initialize(store, flags)
+    @store = store
+    @flags = flags
+    @opens = 0
+    @closes = 0
+  end
+
+  def with_dial
+    @opens += 1
+    dial = SpinDial.new(@store, flags: @flags)
+    yield dial
+  ensure
+    @closes += 1
+  end
+end
+
 # 1. Fixed bucket values (ASCII, Integer == String, Japanese UTF-8)
 puts "bucket_42_int=#{SpinDial.bucket("new_editor", 42)}"
 puts "bucket_42_str=#{SpinDial.bucket("new_editor", "42")}"
@@ -58,9 +77,13 @@ puts "bucket_jp2=#{SpinDial.bucket("fast_search", "田中")}"
 store = SpinDial.memory_store
 clock = SpinDial::ManualClock.new(100.0)
 audit = []
-dial = SpinDial.new(store, flags: %w[new_editor fast_search], refresh_seconds: 5.0, clock:) { |c| audit << c.to_s }
+audit_percents = []
+dial = SpinDial.new(store, flags: %w[new_editor fast_search], refresh_seconds: 5.0, clock:) do |c|
+  audit << c.to_s
+  audit_percents << c.percent unless c.percent.nil?
+end
 
-puts "initial_off=#{dial.on?("new_editor")},#{dial.on?("new_editor", 42)}"
+puts "refresh_seconds=#{dial.refresh_seconds} initial_off=#{dial.on?("new_editor")},#{dial.on?("new_editor", 42)}"
 
 dial.set("new_editor", percent: 0)
 c0 = 0
@@ -122,7 +145,7 @@ puts "after_disallow_42=#{dial.status("new_editor").allowed_count}"
 
 dial.on("new_editor")
 puts "on_everyone=#{dial.on?("new_editor")},#{dial.on?("new_editor", "nobody")}"
-puts "audit_count=#{audit.length} first=#{audit[0]} last=#{audit[-1]}"
+puts "audit_count=#{audit.length} first=#{audit[0]} last=#{audit[-1]} pcts=#{audit_percents.length}"
 
 # 4. Caching: 100,000 checks trigger exactly 1 store read; refresh delay propagates external changes
 fresh_store = SpinDial.memory_store
@@ -204,6 +227,17 @@ c_unk = cli.run("dial on", %w[unknown_flag])
 puts "cli_codes=#{c1},#{c2},#{c3},#{c4},#{c5},#{c6},#{c_bad},#{c_unk}"
 puts "cli_out=#{out.lines.join(" | ")}"
 puts "cli_err=#{err.lines.join(" | ")}"
+
+# RoadCLI with lazy connector (opens/closes per command)
+conn_store = SpinDial.memory_store
+connector = DialConnector.new(conn_store, %w[new_editor])
+conn_cli = FakeCLI.new
+conn_out = CaptureIO.new
+conn_err = CaptureIO.new
+SpinDial::RoadCLI.register(conn_cli, connector, out: conn_out, err: conn_err)
+cc1 = conn_cli.run("dial set", %w[new_editor 10])
+cc2 = conn_cli.run("dial list", [])
+puts "cli_conn=#{cc1},#{cc2} opens=#{connector.opens} closes=#{connector.closes} out=#{conn_out.lines.join(" | ")}"
 
 # 8. Validation guards
 puts "guard_unknown=#{refusal { dial.on?("typo", 1) }}"

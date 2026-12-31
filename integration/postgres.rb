@@ -46,10 +46,12 @@ dial_a.reload!
 st = dial_a.status("new_editor")
 puts "pg_concurrent_survive=#{st.allowed_ids.include?("501") && st.allowed_ids.include?("502") && st.percent_bps == 2500}"
 
-# Off kills even allowed actors across connections
+# disallow and off beat remaining allowlist across connections
+dial_a.disallow("new_editor", 501)
+after_dis = dial_a.status("new_editor")
 dial_a.off("new_editor")
 clock_b.advance(5.0)
-puts "pg_off_wins=#{dial_b.on?("new_editor", 42)},#{dial_b.on?("new_editor", 501)}"
+puts "pg_off_wins=#{!after_dis.allowed_ids.include?("501")},#{dial_b.on?("new_editor", 42)},#{dial_b.on?("new_editor", 502)}"
 
 db_a.close
 db_b.close

@@ -39,7 +39,7 @@ DIAL.off("new_editor")               # nobody, even those allowed
 - **Declared flags only:** checking or changing an unlisted flag raises `ArgumentError`. A declared flag with nothing saved is off.
 - **Precedence:** off wins (even over allowed people), then allowed people, then the percentage (in `0.01%` steps). Without an actor, only `on` (100%) returns `true`.
 - **Stable split:** `Zlib.crc32("#{flag}:#{actor_id}") % 10_000`. Ids are `Integer` or non-empty `String` (`42` and `"42"` are the same person). Raising a percentage never removes anyone; lowering never adds anyone; each flag has an independent split.
-- **Caching & outages:** reads use an in-memory snapshot reloaded at most once every `refresh_seconds` (default `5.0`s — turning a flag off in another process takes up to `refresh_seconds` to propagate). If the store is down, the last known snapshot stays active; if none was ever loaded, flags answer off and the error is reported once.
+- **Caching & outages:** reads use an in-memory snapshot reloaded at most once every `refresh_seconds` (default `5.0`s — turning a flag off in another process takes up to `refresh_seconds` to propagate) and reset automatically after `fork`. If the store is down, the last known snapshot stays active; if none was ever loaded, flags answer off and the error is reported once.
 
 ### Spinoff store (SQLite and PostgreSQL)
 
@@ -57,7 +57,7 @@ DIAL = SpinDial.new(SpinDial::SpinoffStore.new(db), flags: %w[new_editor fast_se
 ```ruby
 require "spin_dial/road_cli"
 
-SpinDial::RoadCLI.register(cli, DIAL)
+SpinDial::RoadCLI.register(cli, DIAL) # or pass a connector implementing #with_dial { |dial| ... }
 # Adds: dial list, dial set FLAG PERCENT, dial on FLAG, dial off FLAG,
 #       dial allow FLAG ID, dial disallow FLAG ID
 ```

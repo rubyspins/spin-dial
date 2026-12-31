@@ -4,7 +4,7 @@ bucket_42_str=8240
 bucket_same=true
 bucket_jp1=5738
 bucket_jp2=4639
-initial_off=false,false
+refresh_seconds=5.0 initial_off=false,false
 dist_0=0 dist_001=14 dist_5=5069 dist_25=25213 overlap=237
 monotonic_up=true monotonic_down=true
 dist_9999=99991 dist_100=100000 no_actor_at_100=true
@@ -13,7 +13,7 @@ off_beats_allow=false,false
 partial_with_allow=true,false
 after_disallow_42=0
 on_everyone=true,true
-audit_count=14 first=set new_editor 0% last=on new_editor
+audit_count=14 first=set new_editor 0% last=on new_editor pcts=12
 reads_for_100k=1
 refresh_delay=before:false,after:true,reads:2
 outage_before_load=false,false errors=1
@@ -23,6 +23,7 @@ threads_both_survive=101,202 pct=12.5
 cli_codes=0,0,0,0,0,0,2,2
 cli_out=new_editor: 5.25% (allowed: 0) | new_editor: 5.25% (allowed: 1) | fast_search: on (100%) | new_editor: 5.25% (allowed: 1) | fast_search: on (100%) | new_editor: 5.25% (allowed: 0) | new_editor: off
 cli_err=invalid percent: "nope" | unknown flag: "unknown_flag"
+cli_conn=0,0 opens=2 closes=2 out=new_editor: 10% (allowed: 0) | new_editor: 10% (allowed: 0)
 guard_unknown=ArgumentError: unknown flag: "typo"
 guard_empty_flags=ArgumentError: flags must be a non-empty Array
 guard_pct_high=ArgumentError: percent must be between 0 and 100

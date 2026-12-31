@@ -49,6 +49,13 @@ if db_path != ":memory:"
   st = dial_a.status("new_editor")
   puts "concurrent_survive=#{st.allowed_ids.include?("501") && st.allowed_ids.include?("502") && st.percent_bps == 2500}"
 
+  # disallow and off on SpinoffStore (and off beats remaining allowlist)
+  dial_a.disallow("new_editor", 501)
+  after_dis = dial_a.status("new_editor")
+  dial_a.off("new_editor")
+  clock_b.advance(5.0)
+  puts "disallow_and_off=#{!after_dis.allowed_ids.include?("501")},#{dial_b.on?("new_editor", 502)}"
+
   # Outage before first load and after load (closed connection), then recovery on fresh connection
   broken_db = Spinoff.sqlite(db_path, busy_timeout: 5000)
   broken_db.close

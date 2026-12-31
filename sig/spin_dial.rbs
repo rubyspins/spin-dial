@@ -110,12 +110,15 @@ module SpinDial
   end
 
   class SnapshotCache
+    EMPTY_SNAPSHOT: Snapshot
+
     @store: untyped
     @refresh_seconds: Float
     @clock: untyped
     @on_error: untyped
     @snapshot: Snapshot
     @loaded_at: Float
+    @pid: Integer
 
     attr_reader refresh_seconds: Float
 
@@ -126,6 +129,7 @@ module SpinDial
     private
 
     def current_time: () -> Float
+    def reset_after_fork: (Integer pid) -> nil
     def reload_unlocked: (Float now) -> nil
     def report_store_error: (StandardError error) -> nil
   end
@@ -160,6 +164,7 @@ module SpinDial
 
     private
 
+    def update_actor: (String | Symbol flag, Integer | String actor, Symbol action) -> bool
     def normalize_flags: (Array[String | Symbol] raw) -> Array[String]
     def validate_refresh: (untyped seconds) -> Float
     def require_flag: (untyped flag) -> String
@@ -198,14 +203,15 @@ module SpinDial
   end
 
   module RoadCLI
-    def self.register: (untyped cli, Dial dial, ?out: untyped, ?err: untyped) -> untyped
-    def self.register_read_commands: (untyped cli, Dial dial, out: untyped, err: untyped) -> nil
-    def self.register_toggle_commands: (untyped cli, Dial dial, out: untyped, err: untyped) -> nil
-    def self.register_actor_commands: (untyped cli, Dial dial, out: untyped, err: untyped) -> nil
-    def self.run_list: (Dial dial, Array[String] args, out: untyped, err: untyped) -> Integer
-    def self.run_set: (Dial dial, Array[String] args, out: untyped, err: untyped) -> Integer
-    def self.run_toggle: (Dial dial, Symbol action, Array[String] args, out: untyped, err: untyped) -> Integer
-    def self.run_actor: (Dial dial, Symbol action, Array[String] args, out: untyped, err: untyped) -> Integer
+    def self.register: (untyped cli, untyped target, ?out: untyped, ?err: untyped) -> untyped
+    def self.register_read_commands: (untyped cli, untyped target, out: untyped, err: untyped) -> nil
+    def self.register_toggle_commands: (untyped cli, untyped target, out: untyped, err: untyped) -> nil
+    def self.register_actor_commands: (untyped cli, untyped target, out: untyped, err: untyped) -> nil
+    def self.with_dial: (untyped target) { (Dial) -> untyped } -> untyped
+    def self.run_list: (untyped target, Array[String] args, out: untyped, err: untyped) -> Integer
+    def self.run_set: (untyped target, Array[String] args, out: untyped, err: untyped) -> Integer
+    def self.run_toggle: (untyped target, Symbol action, Array[String] args, out: untyped, err: untyped) -> Integer
+    def self.run_actor: (untyped target, Symbol action, Array[String] args, out: untyped, err: untyped) -> Integer
     def self.usage: (untyped err, String message) -> Integer
     def self.parse_percent: (String raw) -> Float?
   end

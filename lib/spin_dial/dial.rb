@@ -6,8 +6,10 @@ require_relative "errors"
 require_relative "state"
 
 module SpinDial
-  # Thread-safe TTL snapshot cache with outage fallback and single-report error handling.
+  # Thread-safe, fork-safe TTL snapshot cache with outage fallback and single-report error handling.
   class SnapshotCache
+    EMPTY_SNAPSHOT = Snapshot.new
+
     attr_reader :refresh_seconds
 
     def initialize(store, refresh_seconds:, clock:, on_error: nil)
@@ -16,17 +18,19 @@ module SpinDial
       @clock = clock
       @on_error = on_error
       @lock = Mutex.new
-      @snapshot = Snapshot.new
+      @snapshot = EMPTY_SNAPSHOT
       @loaded_at = -1.0
-      @ever_loaded = false
+      @pid = Process.pid
       @error_reported = false
     end
 
     def current
+      pid = Process.pid
       now = current_time
-      return @snapshot if @loaded_at >= 0.0 && (now - @loaded_at) < @refresh_seconds
+      return @snapshot if @pid == pid && @loaded_at >= 0.0 && (now - @loaded_at) < @refresh_seconds
 
       @lock.synchronize do
+        reset_after_fork(pid) if @pid != pid
         now_locked = current_time
         reload_unlocked(now_locked) if @loaded_at < 0.0 || (now_locked - @loaded_at) >= @refresh_seconds
         @snapshot
@@ -34,7 +38,10 @@ module SpinDial
     end
 
     def reload!
-      @lock.synchronize { reload_unlocked(current_time) }
+      @lock.synchronize do
+        reset_after_fork(Process.pid) if @pid != Process.pid
+        reload_unlocked(current_time)
+      end
       nil
     end
 
@@ -44,12 +51,18 @@ module SpinDial
       @clock.now_s.to_f # strict: allow injectable clock
     end
 
+    def reset_after_fork(pid)
+      @pid = pid
+      @loaded_at = -1.0
+      @error_reported = false
+      nil
+    end
+
     def reload_unlocked(now)
       fresh = Snapshot.new
       @store.load_into(fresh) # strict: allow store adapter dispatch
       @snapshot = fresh
       @loaded_at = now
-      @ever_loaded = true
       @error_reported = false
       nil
     rescue StandardError => e
@@ -63,7 +76,8 @@ module SpinDial
 
       @error_reported = true
       if @on_error.nil?
-        warn "spin-dial: store read failed (#{error.class}: #{error.message}); using #{@ever_loaded ? "last known flags" : "off"}"
+        fallback = @snapshot.equal?(EMPTY_SNAPSHOT) ? "off" : "last known flags"
+        warn "spin-dial: store read failed (#{error.class}: #{error.message}); using #{fallback}"
       else
         @on_error.call(error) # strict: allow user error callback
       end
@@ -130,23 +144,9 @@ module SpinDial
       false
     end
 
-    def allow(flag, actor)
-      name = require_flag(flag)
-      actor_id = Bucket.normalize_actor_id(actor)
-      @store.write_allow(name, actor_id) # strict: allow store adapter dispatch
-      @cache.reload!
-      emit_change(Change.new(action: :allow, flag: name, actor_id:))
-      true
-    end
+    def allow(flag, actor) = update_actor(flag, actor, :allow)
 
-    def disallow(flag, actor)
-      name = require_flag(flag)
-      actor_id = Bucket.normalize_actor_id(actor)
-      @store.write_disallow(name, actor_id) # strict: allow store adapter dispatch
-      @cache.reload!
-      emit_change(Change.new(action: :disallow, flag: name, actor_id:))
-      true
-    end
+    def disallow(flag, actor) = update_actor(flag, actor, :disallow)
 
     def reload!
       @cache.reload!
@@ -154,6 +154,19 @@ module SpinDial
     end
 
     private
+
+    def update_actor(flag, actor, action)
+      name = require_flag(flag)
+      actor_id = Bucket.normalize_actor_id(actor)
+      if action == :allow
+        @store.write_allow(name, actor_id) # strict: allow store adapter dispatch
+      else
+        @store.write_disallow(name, actor_id) # strict: allow store adapter dispatch
+      end
+      @cache.reload!
+      emit_change(Change.new(action:, flag: name, actor_id:))
+      true
+    end
 
     def normalize_flags(raw)
       raise ArgumentError, "flags must be a non-empty Array" unless raw.is_a?(Array) && !raw.empty?
