@@ -1,127 +1,76 @@
-# spin-dial
+# SpinDial
 
-A minimal, dependency-free Ruby gem template that works on **CRuby** (via RubyGems and Bundler) and **Spinel** (via `spin` packages and native AOT compilation) from day one.
+Feature flags you can turn up slowly from 0.01% to 100%, allow for specific people, or shut off for everyone — a CRuby and Spinel replacement for `flipper`.
 
-Built on top of upstream Spinel's library workflow (`spin new mylib --lib`) with RubyGems packaging, dual-spelling `Bundler.require` support, single-initialization checks, and cross-runtime parity verification.
+> Flags are not permissions. Never use a feature flag to guard private data, and remove a flag once everyone has it.
 
-## Quick start
+## Install
 
-### Option A: Create a sibling gem locally
-
-```sh
-./bin/new-gem spin-slug          # Ruby Spins family name
-# or any independent name:
-./bin/new-gem my-library
+```ruby
+# Gemfile
+gem "spin-dial"
 ```
 
-`bin/new-gem` creates a clean sibling directory (`../spin-slug`) without touching this template checkout, copying `.git`, or inheriting credentials.
-
-### Option B: GitHub "Use this template"
-
-After creating your repository from this template and cloning it locally, run the one-time in-place rename:
-
-```sh
-./bin/new-gem --in-place spin-slug
+```toml
+# spin.toml
+[dependencies]
+spin-dial = { git = "https://github.com/rubyspins/spin-dial.git", ref = "v0.1.0" }
 ```
 
-Then update the editable metadata in `spin-slug.gemspec`, `LICENSE`, and this `README.md`.
+## Usage
 
-### Verify both runtimes
+```ruby
+require "spin_dial"
 
-```sh
-./bin/verify
+store = SpinDial.memory_store
+DIAL = SpinDial.new(store, flags: %w[new_editor fast_search], refresh_seconds: 5.0) do |change|
+  puts "flag changed: #{change}"
+end
+
+DIAL.set("new_editor", percent: 5)
+DIAL.allow("new_editor", 42)         # always on for this person
+DIAL.on?("new_editor", user.id)      # true for 42 and 5% of ids
+DIAL.on("new_editor")                # everyone (including checks with no actor)
+DIAL.off("new_editor")               # nobody, even those allowed
 ```
 
-To emit a machine-readable compatibility report (including gem version, source digest, compiler repository and full revision, target, platform, adapter, entry points, commands, separated `compile`/`load`/`behavior`/`unsupported_or_skipped` stages, and outcome):
+### Rules and split
 
-```sh
-./bin/verify --spinel-root /path/to/spinel --report build/compat-report.json
-./bin/compat-report check build/compat-report.json --compiler-repo ... --compiler-rev ...
-./bin/compat-report table build/compat-report.json
+- **Declared flags only:** checking or changing an unlisted flag raises `ArgumentError`. A declared flag with nothing saved is off.
+- **Precedence:** off wins (even over allowed people), then allowed people, then the percentage (in `0.01%` steps). `allow` on a flag that was turned off is kept, but the flag stays off until `set` or `on`. Without an actor, only `on` (100%) returns `true`.
+- **Stable split:** `Zlib.crc32("#{flag}:#{actor_id}") % 10_000`. Ids are `Integer` or non-empty `String` (`42` and `"42"` are the same person). Raising a percentage never removes anyone; lowering never adds anyone; each flag has an independent split.
+- **Caching & outages:** reads use an in-memory snapshot reloaded at most once every `refresh_seconds` (default `5.0`s — turning a flag off in another process takes up to `refresh_seconds` to propagate) and reset automatically after `fork`. If the store is down, the last known snapshot stays active; if none was ever loaded, flags answer off. The error is reported once per outage, to `on_error:` or as a warning. While one thread reloads, the others go on with the flags they have. `reload!` says whether it worked.
+
+### Spinoff store (SQLite and PostgreSQL)
+
+Core `spin-dial` has no dependencies. Require `spin_dial/spinoff` to persist flags with `spin-off` (no raw SQL):
+
+```ruby
+require "spin_dial/spinoff"
+
+SpinDial::SpinoffStore.install(db) # creates spin_dial_flags and spin_dial_allows
+DIAL = SpinDial.new(SpinDial::SpinoffStore.new(db), flags: %w[new_editor fast_search])
 ```
 
-`bin/verify` exits nonzero if any tool is missing, compilation fails, or CRuby and Spinel disagree:
+### Road::CLI commands
 
-1. Checks version agreement across `spin.toml`, `lib/spin_dial/version.rb`, and `spin-dial.gemspec`.
-2. Runs `ruby -Ilib test/spin_dial_test.rb` and `spin test` against the committed `test/spin_dial_test.expected` snapshot (never silently regenerating snapshots).
-3. Validates `sig/` with `rbs -I sig validate` and builds the same test with Spinel seeded from it (`--rbs sig --strict-rbs`, C compiled with `-DSP_RBS_CHECK`), against the same snapshot.
-4. Builds and installs the `.gem` into an isolated `GEM_HOME`/`GEM_PATH`, runs `bundle install --local` with a plain `Gemfile` (`gem "spin-dial"`, no `require:` override), asserts `Bundler.require` defines the exact constant and version, and checks both require orders execute initialization exactly once, and checks the installed gem ships `sig/spin_dial.rbs`.
-5. Scaffolds an independent sibling Spinel app (`spin new consumer && spin add spin-dial --path ...`), tests each literal `require` spelling via `spin run`, and compares stdout and exit status against the installed CRuby gem.
+```ruby
+require "spin_dial/road_cli"
 
-### Lint
-
-`bin/lint` checks the code with the shared rules of [spin-lint](https://github.com/rubyspins/spin-lint), and `bin/lint -a` fixes what it safely can.
-
-### Strict mode
-
-`bin/strict` checks the files that say `# strict: true`: nothing in them may fall back to dynamic execution unless `sig/` declares it or a comment gives the reason. It needs Spinel on `PATH`. The [rules](https://github.com/rubyspins/spin-lint#strict-mode) are in spin-lint. To leave strict mode out, remove the comments.
-
-## Package layout (one implementation)
-
-| File | Responsibility |
-| --- | --- |
-| `lib/spin_dial.rb` | Canonical `SpinDial` implementation |
-| `lib/spin_dial/version.rb` | The version alone, so Bundler can read the gemspec before dependencies are installed |
-| `lib/spin-dial.rb` | `require_relative "spin_dial"` for plain `Bundler.require` |
-| `spin-dial.rb` | `require_relative "lib/spin_dial"` for `spin` package default `require "spin-dial"` |
-| `spin_dial.rb` | `require_relative "lib/spin_dial"` for explicit native `require "spin_dial"` |
-| `spin.toml` | Spinel package manifest (`[package]` name and version) |
-| `sig/spin_dial.rbs` | Handwritten RBS signatures for the public API, shipped in the gem |
-| `spin-dial.gemspec` | RubyGems package specification (works before first git commit) |
-| `test/spin_dial_test.rb` | Pure Spinel-compilable parity test (CRuby-only tooling stays in `bin/verify`) |
-
-For single-word gem names without hyphens (for example `mylib`), `bin/new-gem` omits the redundant hyphenated forwarding files automatically.
-
-## Type signatures (RBS)
-
-Every gem made from this template ships handwritten RBS signatures for its public API in `sig/spin_dial.rbs` (`bin/new-gem` renames it with the gem). Editors and type checkers that read RBS pick them up from the installed gem, and `bin/verify` needs the `rbs` gem (`gem install rbs`) to validate them.
-
-Spinel can take them too, with `--rbs`. It trusts a signature and emits native code from it, so a wrong signature is a wrong native program. Build with `--strict-rbs`: it refuses a build where the code contradicts a signature or silently drops one, which a plain `--rbs` build ignores. `-DSP_RBS_CHECK` in the C flags also aborts when a value reaches a signed slot with another type at run time. `bin/verify` builds the parity test that way:
-
-```sh
-spinel --strict-require --rbs sig --strict-rbs --cc="cc -DSP_RBS_CHECK" -I lib test/spin_dial_test.rb -o build/test/spin_dial_test_rbs
+SpinDial::RoadCLI.register(cli, DIAL) # or pass a connector implementing #with_dial { |dial| ... }
+# Adds: dial list, dial set FLAG PERCENT, dial on FLAG, dial off FLAG,
+#       dial allow FLAG ID, dial disallow FLAG ID
 ```
 
-Conventions, from the Ruby Spins gems that adopted RBS:
+## Not supported
 
-- Write the signature from the code, and change both together. Keep the run-time checks in the code: a signed build still passes nil and values whose type is known only at run time.
-- In Spinel, `untyped` (and a union such as `:a | :b`) pins a slot to a boxed value. An interface (`_Database`) or a generic method (`[T]`) is left to Spinel's own inference. Describe a dependency without signatures by an interface of the methods you call.
-- Where `--strict-rbs` refuses a value that comes out of an untyped source (a database row, a header), convert it at the source (`.to_i`) when the value stays the same, or declare the slot `untyped`.
-- `spinel_rbs_extract sig` prints the seed each signature becomes.
+Web UI, A/B test statistics, custom groups/rules by country or plan, schedules, non-boolean flag values, and reading Flipper's tables.
 
-## Compatibility & tested revisions
+## Verify
 
-Report only verified combinations here. Distinguish upstream `matz/spinel` releases from fork builds.
-
-| Runtime | Revision / tag | OS & arch | Compiler | Verified checks |
-| --- | --- | --- | --- | --- |
-| CRuby | `4.0.10` (`a704b7cd95`) | macOS arm64 | — | Direct test, isolated gem install, `Bundler.require`, dual-order load |
-| Spinel (fork pin) | `2026.11.29+5440` (`2cee0d012074`) | macOS arm64 | Apple clang 17.0.0 | `spin test`, sibling `--path` and `--git` consumer apps |
-| Spinel (upstream release) | `2026.12.22.1` (`955e161b4b8b`) | Linux amd64, macOS arm64 | System `cc` | Configured in `.spinel-version` (verified in CI) |
-
-### Upstream Spinel references (pinned to `2026.12.22.1`)
-
-- [Library workflow (`docs/spin.md`)](https://github.com/matz/spinel/blob/955e161b4b8b7ddd0b366c81505caae6a6588631/docs/spin.md#starting-a-library)
-- [Limitations (`docs/limitations.md`)](https://github.com/matz/spinel/blob/955e161b4b8b7ddd0b366c81505caae6a6588631/docs/limitations.md)
-- [`require` resolution (`docs/require.md`)](https://github.com/matz/spinel/blob/955e161b4b8b7ddd0b366c81505caae6a6588631/docs/require.md)
-- [Upstream contribution guidance (`CONTRIBUTING.md`)](https://github.com/matz/spinel/blob/955e161b4b8b7ddd0b366c81505caae6a6588631/CONTRIBUTING.md)
-
-### Known gaps
-
-- `spin` resolves package root requires relative to the package root, while RubyGems/Bundler resolves from `lib/`. Keeping the thin root and `lib/` forwarding files bridges both worlds with one implementation.
-- Dynamic `require` expressions and runtime `$LOAD_PATH` mutations are unsupported under Spinel AOT (`--strict-require` / `spin build`); keep every `require` literal.
-- Publishing to `spin-index` stays manual.
-
-## Releasing
-
-Pushing a `vX.Y.Z` tag runs `.github/workflows/release.yml`: it pushes the gem to RubyGems and creates the GitHub release from `CHANGELOG.md`, so the two never drift.
-
-Before the first release:
-
-1. Add a [pending trusted publisher](https://rubygems.org/profile/oidc/pending_trusted_publishers) for the gem: this repository, workflow `release.yml`, no environment.
-2. Set the repository variable `RUBYGEMS_OWNER` to the account ID that page shows: `gh variable set RUBYGEMS_OWNER --body ID`. RubyGems refuses to create a gem without it.
-3. Set the repository's topics on GitHub, so people can find it: `ruby`, `spinel` and two or three words for what the gem does, for example `gh repo edit --add-topic ruby,spinel,cache`.
-
-## License
-
-MIT — see [LICENSE](LICENSE).
+```sh
+./bin/verify --index
+./bin/lint
+./bin/strict
+./bin/check_stores
+```

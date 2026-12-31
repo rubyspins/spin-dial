@@ -1,23 +1,220 @@
 # Public signatures of SpinDial, written by hand, and shipped in the gem.
-#
-# They describe what the code does, not what we would like it to do: a Spinel build with
-# `--rbs sig` trusts them and emits native code from them, so a wrong signature here is a
-# wrong program there. Keep them in step with lib/: bin/verify validates them with
-# `rbs -I sig validate` and builds the parity test with them under `--strict-rbs` and
-# `-DSP_RBS_CHECK`.
-#
-# A parameter the code checks itself stays typed for its callers, and the check stays in
-# the code: label still raises ArgumentError for nil, which every signed slot accepts.
+# A Spinel build with `--rbs sig` trusts them, so keep them in step with lib/:
+# bin/verify validates them with `rbs -I sig validate` and builds the parity test
+# with `--strict-rbs` and `-DSP_RBS_CHECK`.
 module SpinDial
   VERSION: String
 
-  # How many times the library body has run (1 once loaded, whatever the require order).
-  def self.init_count: () -> Integer
+  def self.new: (
+    untyped store,
+    flags: Array[String | Symbol],
+    ?refresh_seconds: Integer | Float,
+    ?clock: untyped,
+    ?on_error: untyped
+  ) ?{ (Change) -> untyped } -> Dial
+  def self.bucket: (String | Symbol flag, Integer | String actor) -> Integer
+  def self.memory_store: () -> MemoryStore
 
-  # The name trimmed and upcased, with "!". Raises ArgumentError for nil or a blank name.
-  def self.label: (String name) -> String
+  class Error < StandardError
+  end
 
-  # The non-empty tags, trimmed, joined with separator. nil tags are skipped. Raises
-  # ArgumentError unless tags is an Array.
-  def self.join_tags: (Array[untyped] tags, ?String separator) -> String
+  module Bucket
+    SCALE: Integer
+
+    def self.for: (String | Symbol flag, Integer | String actor) -> Integer
+    def self.normalize_flag: (untyped flag) -> String
+    def self.normalize_actor_id: (untyped actor) -> String
+    def self.percent_to_bps: (untyped percent) -> Integer
+    def self.validate_finite_number: (untyped percent) -> Float
+    def self.format_bps: (Integer bps) -> String
+  end
+
+  class SystemClock
+    def now_s: () -> Float
+  end
+
+  class ManualClock
+    @now: Float
+
+    def initialize: (?Integer | Float now_s) -> void
+    def now_s: () -> Float
+    def advance: (Integer | Float seconds) -> Float
+  end
+
+  class Change
+    attr_reader action: Symbol
+    attr_reader flag: String
+    attr_reader percent_bps: Integer?
+    attr_reader actor_id: String?
+
+    def initialize: (action: Symbol, flag: String, ?percent_bps: Integer?, ?actor_id: String?) -> void
+    def percent: () -> Float?
+    def to_s: () -> String
+  end
+
+  class FlagState
+    OFF: String
+    PARTIAL: String
+    ON: String
+
+    @allowed: Hash[String, bool]
+
+    attr_reader flag: String
+    attr_reader mode: String
+    attr_reader percent_bps: Integer
+
+    def initialize: (flag: String, ?mode: String, ?percent_bps: Integer, ?allowed_ids: Array[String]) -> void
+    def percent: () -> Float
+    def allowed_ids: () -> Array[String]
+    def allowed_count: () -> Integer
+    def on?: (?String? actor_id) -> bool
+    def summary: () -> String
+
+    private
+
+    def normalize_mode: (String raw) -> String
+    def build_allowed: (Array[String] ids) -> Hash[String, bool]
+  end
+
+  class Snapshot
+    def initialize: () -> void
+    def put: (FlagState state) -> nil
+    def fetch: (String flag) -> FlagState?
+  end
+
+  class MemoryRecord
+    @allowed: Hash[String, bool]
+
+    attr_accessor mode: String
+    attr_accessor percent_bps: Integer
+    attr_reader flag: String
+    attr_reader allowed: Hash[String, bool]
+
+    def initialize: (String flag) -> void
+    def to_state: () -> FlagState
+  end
+
+  class MemoryStore
+    def initialize: () -> void
+    def read_count: () -> Integer
+    def load_into: (Snapshot snapshot) -> nil
+    def write_percent: (String flag, Integer bps) -> nil
+    def write_on: (String flag) -> nil
+    def write_off: (String flag) -> nil
+    def write_allow: (String flag, String actor_id) -> nil
+    def write_disallow: (String flag, String actor_id) -> nil
+
+    private
+
+    def record_for: (String flag) -> MemoryRecord
+  end
+
+  class SnapshotCache
+    EMPTY_SNAPSHOT: Snapshot
+
+    @store: untyped
+    @refresh_seconds: Float
+    @clock: untyped
+    @on_error: untyped
+    @snapshot: Snapshot
+    @loaded_at: Float
+    @pid: Integer
+
+    attr_reader refresh_seconds: Float
+
+    def initialize: (untyped store, refresh_seconds: Float, clock: untyped, ?on_error: untyped) -> void
+    def current: () -> Snapshot
+    def reload!: () -> bool
+
+    private
+
+    def fresh?: () -> bool
+    def take_lock: () -> bool
+    def current_time: () -> Float
+    def reset_after_fork: () -> nil
+    def reload_unlocked: () -> StandardError?
+    def report: (StandardError error) -> nil
+  end
+
+  class Dial
+    DEFAULT_REFRESH_SECONDS: Float
+
+    @store: untyped
+    @flags: Array[String]
+    @cache: SnapshotCache
+    @on_change: untyped
+
+    attr_reader flags: Array[String]
+
+    def initialize: (
+      untyped store,
+      flags: Array[String | Symbol],
+      ?refresh_seconds: Integer | Float,
+      ?clock: untyped,
+      ?on_error: untyped
+    ) ?{ (Change) -> untyped } -> void
+    def refresh_seconds: () -> Float
+    def on?: (String | Symbol flag, ?Integer | String | nil actor) -> bool
+    def status: (String | Symbol flag) -> FlagState
+    def list: () -> Array[FlagState]
+    def set: (String | Symbol flag, percent: Integer | Float) -> Float
+    def on: (String | Symbol flag) -> bool
+    def off: (String | Symbol flag) -> bool
+    def allow: (String | Symbol flag, Integer | String actor) -> bool
+    def disallow: (String | Symbol flag, Integer | String actor) -> bool
+    def reload!: () -> bool
+
+    private
+
+    def update_actor: (String | Symbol flag, Integer | String actor, Symbol action) -> bool
+    def normalize_flags: (Array[String | Symbol] raw) -> Array[String]
+    def validate_refresh: (untyped seconds) -> Float
+    def require_flag: (untyped flag) -> String
+    def emit_change: (Change change) -> nil
+  end
+
+  class SpinoffStore
+    FLAGS_TABLE: Symbol
+    ALLOWS_TABLE: Symbol
+    BUSY_RETRIES: Integer
+
+    @db: untyped
+
+    def self.install: (untyped db) -> nil
+    def self.create_flags_table: (untyped db) -> nil
+    def self.create_allows_table: (untyped db) -> nil
+
+    def initialize: (untyped db) -> void
+    def read_count: () -> Integer
+    def load_into: (Snapshot snapshot) -> nil
+    def write_percent: (String flag, Integer bps) -> nil
+    def write_on: (String flag) -> nil
+    def write_off: (String flag) -> nil
+    def write_allow: (String flag, String actor_id) -> nil
+    def write_disallow: (String flag, String actor_id) -> nil
+
+    private
+
+    def upsert_flag: (String flag, String mode, Integer bps) -> nil
+    def with_flag_lock: (String flag) { () -> untyped } -> untyped
+    def populate_snapshot: (Snapshot snapshot, Array[untyped] flags_rows, Array[untyped] allow_rows) -> nil
+    def extract_allows: (Array[untyped] allow_rows, Array[String] allow_flags, Array[String] allow_actors) -> nil
+    def populate_flag_rows: (Snapshot snapshot, Array[untyped] flags_rows, Array[String] allow_flags, Array[String] allow_actors) -> nil
+    def populate_orphan_allows: (Snapshot snapshot, Array[String] allow_flags, Array[String] allow_actors) -> nil
+    def allows_for: (Array[String] allow_flags, Array[String] allow_actors, String target_flag) -> Array[String]
+  end
+
+  module RoadCLI
+    def self.register: (untyped cli, untyped target, ?out: untyped, ?err: untyped) -> untyped
+    def self.register_read_commands: (untyped cli, untyped target, out: untyped, err: untyped) -> nil
+    def self.register_toggle_commands: (untyped cli, untyped target, out: untyped, err: untyped) -> nil
+    def self.register_actor_commands: (untyped cli, untyped target, out: untyped, err: untyped) -> nil
+    def self.with_dial: (untyped target) { (Dial) -> untyped } -> untyped
+    def self.run_list: (untyped target, Array[String] args, out: untyped, err: untyped) -> Integer
+    def self.run_set: (untyped target, Array[String] args, out: untyped, err: untyped) -> Integer
+    def self.run_toggle: (untyped target, Symbol action, Array[String] args, out: untyped, err: untyped) -> Integer
+    def self.run_actor: (untyped target, Symbol action, Array[String] args, out: untyped, err: untyped) -> Integer
+    def self.usage: (untyped err, String message) -> Integer
+    def self.parse_percent: (String raw) -> Float?
+  end
 end

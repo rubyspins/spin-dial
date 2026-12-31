@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# bin/check_stores: runs Spinoff SQLite, multi-process SQLite, and PostgreSQL integration
+# checks on CRuby and Spinel (unsigned and --strict-rbs -DSP_RBS_CHECK).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+SPINOFF_LIB=${SPINOFF_LIB:-$(bundle show spin-off)/lib}
+export LANG="${LANG:-en_US.UTF-8}"
+mkdir -p build
+data=$(mktemp -d)
+free_port() { ruby -rsocket -e 'puts TCPServer.open("127.0.0.1", 0) { |socket| socket.addr[1] }'; }
+pg_bin=$(pg_config --bindir)
+LIBRARY_PATH=$(pg_config --libdir)${LIBRARY_PATH:+:$LIBRARY_PATH}
+export LIBRARY_PATH
+stop() {
+  [ ! -f "$data/pg/postmaster.pid" ] || "$pg_bin/pg_ctl" -D "$data/pg" -m immediate -w stop > /dev/null
+  rm -rf "$data"
+}
+trap stop EXIT
+
+postgres_url() {
+  local dir=$data/pg pg_port
+  pg_port=$(free_port)
+  "$pg_bin/initdb" -D "$dir" --auth=trust --username=dial --no-locale --encoding=UTF8 > "$data/pg.log" 2>&1 &&
+    "$pg_bin/pg_ctl" -D "$dir" -l "$data/pg.log" -w start > /dev/null \
+      -o "-p $pg_port -c listen_addresses=127.0.0.1 -c unix_socket_directories= -c client_min_messages=warning" ||
+    { cat "$data/pg.log" >&2; return 1; }
+  for build in ruby unsigned signed; do
+    "$pg_bin/createdb" -h 127.0.0.1 -p "$pg_port" -U dial "$build"
+  done
+  echo "postgres://dial@127.0.0.1:$pg_port"
+}
+pg_url=$(postgres_url)
+
+libs=(-I lib -I "$SPINOFF_LIB")
+
+check() {
+  local store=$1 build=$2 arg
+  shift 2
+  case "$store" in
+    sqlite) arg="$data/$build.sqlite3" ;;
+    postgres) arg="$pg_url/$build" ;;
+  esac
+  "$@" "$arg" | diff "integration/$store.expected" -
+  echo "PASS $store ($build)"
+}
+
+native() {
+  local store=$1 build=$2
+  shift 2
+  spinel --strict-require "$@" "${libs[@]}" "integration/$store.rb" -o "build/$store-$build" > "build/$store-$build.log" 2>&1 ||
+    { cat "build/$store-$build.log"; return 1; }
+  check "$store" "$build" "build/$store-$build"
+}
+
+for store in sqlite postgres; do
+  check "$store" ruby ruby --enable-frozen-string-literal "${libs[@]}" "integration/$store.rb"
+  native "$store" unsigned --no-inline-rbs
+  native "$store" signed --rbs sig --strict-rbs "--cc=${CC:-cc} -DSP_RBS_CHECK"
+done
+
+# Real two-process SQLite concurrency + visibility test (CRuby and native)
+spinel --strict-require --rbs sig --strict-rbs "--cc=${CC:-cc} -DSP_RBS_CHECK" \
+  "${libs[@]}" integration/multiprocess.rb -o build/multiprocess > build/multiprocess.log 2>&1 ||
+  { cat build/multiprocess.log; exit 1; }
+
+mp_db="$data/mp.sqlite3"
+ruby --enable-frozen-string-literal "${libs[@]}" integration/multiprocess.rb writer "$mp_db" p1 "" &
+pid1=$!
+build/multiprocess writer "$mp_db" p2 15 &
+pid2=$!
+wait "$pid1" "$pid2"
+out_rb=$(ruby --enable-frozen-string-literal "${libs[@]}" integration/multiprocess.rb reader "$mp_db")
+out_sp=$(build/multiprocess reader "$mp_db")
+[ "$out_rb" = "multiprocess_ok=true" ] && [ "$out_sp" = "multiprocess_ok=true" ]
+echo "PASS multiprocess (CRuby + native)"

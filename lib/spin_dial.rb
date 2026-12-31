@@ -2,34 +2,19 @@
 # strict: true
 
 require_relative "spin_dial/version"
+require_relative "spin_dial/errors"
+require_relative "spin_dial/bucket"
+require_relative "spin_dial/state"
+require_relative "spin_dial/memory_store"
+require_relative "spin_dial/dial"
 
+# Feature flags with deterministic percentage rollouts and allowlists.
 module SpinDial
-  @init_count = (@init_count || 0) + 1
-
-  def self.init_count = @init_count
-
-  # Format a trimmed label with an exclamation mark.
-  # Raises ArgumentError when the input is nil or blank.
-  def self.label(name)
-    raise ArgumentError, "name must be a non-empty String" unless name.is_a?(String)
-
-    trimmed = name.strip
-    raise ArgumentError, "name must not be blank" if trimmed.empty?
-
-    trimmed.upcase + "!"
+  def self.new(store, flags:, refresh_seconds: Dial::DEFAULT_REFRESH_SECONDS, clock: SystemClock.new, on_error: nil, &)
+    Dial.new(store, flags:, refresh_seconds:, clock:, on_error:, &)
   end
 
-  # Join non-empty tokens with a separator while preserving Unicode characters.
-  def self.join_tags(tags, separator = " · ")
-    raise ArgumentError, "tags must be an Array" unless tags.is_a?(Array)
+  def self.bucket(flag, actor) = Bucket.for(flag, actor)
 
-    cleaned = []
-    tags.each do |tag|
-      next if tag.nil?
-
-      text = tag.to_s.strip # strict: allow a tag may be any object
-      cleaned << text unless text.empty?
-    end
-    cleaned.join(separator)
-  end
+  def self.memory_store = MemoryStore.new
 end
