@@ -1,0 +1,7 @@
+sqlite_basic=true,true,true,false
+sqlite_100k_reads=1 hits=5070
+conn_b_initial=false
+conn_b_before=false
+conn_b_after=true
+concurrent_survive=true
+closed_before_load=false errs=1

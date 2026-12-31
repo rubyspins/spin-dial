@@ -1,23 +1,214 @@
 require "spin_dial"
+require "spin_dial/road_cli"
 
 puts "version=#{SpinDial::VERSION}"
-puts "init_count=#{SpinDial.init_count}"
-puts "ascii=#{SpinDial.label("ruby")}"
-puts "trimmed=#{SpinDial.label("  spinel  ")}"
-puts "unicode=#{SpinDial.label("ルビー ruby")}"
-puts "tags=#{SpinDial.join_tags(["ruby", "", "  ", "ルビー", nil, "native"])}"
-puts "empty_tags=#{SpinDial.join_tags([])}"
 
-begin
-  SpinDial.label("   ")
-  puts "blank_error=missed"
-rescue ArgumentError => e
-  puts "blank_error=#{e.message}"
+def refusal
+  yield
+  "missed"
+rescue StandardError => e
+  "#{e.class}: #{e.message}"
 end
 
-begin
-  SpinDial.label(nil)
-  puts "nil_error=missed"
-rescue ArgumentError => e
-  puts "nil_error=#{e.message}"
+class FlakyStore
+  attr_accessor :failing
+
+  def initialize(inner)
+    @inner = inner
+    @failing = false
+  end
+
+  def load_into(snapshot)
+    raise "db unavailable" if @failing
+
+    @inner.load_into(snapshot)
+  end
+
+  def write_percent(flag, bps) = @inner.write_percent(flag, bps)
+  def write_on(flag) = @inner.write_on(flag)
+  def write_off(flag) = @inner.write_off(flag)
+  def write_allow(flag, actor_id) = @inner.write_allow(flag, actor_id)
+  def write_disallow(flag, actor_id) = @inner.write_disallow(flag, actor_id)
 end
+
+class FakeCLI
+  def initialize = @commands = {}
+
+  def command(name, _desc, &block) = @commands[name] = block
+
+  def run(name, args) = @commands.fetch(name).call(args)
+end
+
+class CaptureIO
+  attr_reader :lines
+
+  def initialize = @lines = []
+
+  def puts(text) = @lines << text.to_s
+end
+
+# 1. Fixed bucket values (ASCII, Integer == String, Japanese UTF-8)
+puts "bucket_42_int=#{SpinDial.bucket("new_editor", 42)}"
+puts "bucket_42_str=#{SpinDial.bucket("new_editor", "42")}"
+puts "bucket_same=#{SpinDial.bucket("new_editor", 42) == SpinDial.bucket("new_editor", "42")}"
+puts "bucket_jp1=#{SpinDial.bucket("new_editor", "ユーザー1")}"
+puts "bucket_jp2=#{SpinDial.bucket("fast_search", "田中")}"
+
+# 2. 100,000-id rollout distribution, monotonicity, flag independence, and 0 / 0.01 / 99.99 / 100%
+store = SpinDial.memory_store
+clock = SpinDial::ManualClock.new(100.0)
+audit = []
+dial = SpinDial.new(store, flags: %w[new_editor fast_search], refresh_seconds: 5.0, clock:) { |c| audit << c.to_s }
+
+puts "initial_off=#{dial.on?("new_editor")},#{dial.on?("new_editor", 42)}"
+
+dial.set("new_editor", percent: 0)
+c0 = 0
+100_000.times { |i| c0 += 1 if dial.on?("new_editor", i) }
+
+dial.set("new_editor", percent: 0.01)
+c001 = 0
+100_000.times { |i| c001 += 1 if dial.on?("new_editor", i) }
+
+dial.set("new_editor", percent: 5)
+in5 = {}
+100_000.times { |i| in5[i] = true if dial.on?("new_editor", i) }
+
+dial.set("fast_search", percent: 5)
+overlap = 0
+100_000.times { |i| overlap += 1 if dial.on?("fast_search", i) && in5.key?(i) }
+
+dial.set("new_editor", percent: 25)
+in25_count = 0
+kept_all_5 = true
+100_000.times do |i|
+  on_now = dial.on?("new_editor", i)
+  in25_count += 1 if on_now
+  kept_all_5 = false if in5.key?(i) && !on_now
+end
+
+dial.set("new_editor", percent: 5)
+lower_added = false
+100_000.times do |i|
+  on_now = dial.on?("new_editor", i)
+  lower_added = true if on_now && !in5.key?(i)
+end
+
+dial.set("new_editor", percent: 99.99)
+c9999 = 0
+100_000.times { |i| c9999 += 1 if dial.on?("new_editor", i) }
+
+dial.set("new_editor", percent: 100)
+c100 = 0
+100_000.times { |i| c100 += 1 if dial.on?("new_editor", i) }
+
+puts "dist_0=#{c0} dist_001=#{c001} dist_5=#{in5.length} dist_25=#{in25_count} overlap=#{overlap}"
+puts "monotonic_up=#{kept_all_5} monotonic_down=#{!lower_added}"
+puts "dist_9999=#{c9999} dist_100=#{c100} no_actor_at_100=#{dial.on?("new_editor")}"
+
+# 3. Rule precedence: off wins, then allowed, then percentage; no actor requires on-for-everyone
+dial.off("new_editor")
+dial.allow("new_editor", 42)
+puts "after_allow=#{dial.on?("new_editor", 42)},#{dial.on?("new_editor", "42")},#{dial.on?("new_editor")},#{dial.on?("new_editor", 99)}"
+
+dial.off("new_editor")
+puts "off_beats_allow=#{dial.on?("new_editor", 42)},#{dial.on?("new_editor")}"
+
+dial.set("new_editor", percent: 5)
+puts "partial_with_allow=#{dial.on?("new_editor", 42)},#{dial.on?("new_editor")}"
+
+dial.disallow("new_editor", 42)
+puts "after_disallow_42=#{dial.status("new_editor").allowed_count}"
+
+dial.on("new_editor")
+puts "on_everyone=#{dial.on?("new_editor")},#{dial.on?("new_editor", "nobody")}"
+puts "audit_count=#{audit.length} first=#{audit[0]} last=#{audit[-1]}"
+
+# 4. Caching: 100,000 checks trigger exactly 1 store read; refresh delay propagates external changes
+fresh_store = SpinDial.memory_store
+fresh_store.write_percent("new_editor", 500)
+fresh_clock = SpinDial::ManualClock.new(10.0)
+reader = SpinDial.new(fresh_store, flags: %w[new_editor fast_search], refresh_seconds: 5.0, clock: fresh_clock)
+100_000.times { |i| reader.on?("new_editor", i) }
+puts "reads_for_100k=#{fresh_store.read_count}"
+
+fresh_store.write_on("fast_search")
+fresh_clock.advance(4.9)
+before_refresh = reader.on?("fast_search")
+fresh_clock.advance(0.2)
+after_refresh = reader.on?("fast_search")
+puts "refresh_delay=before:#{before_refresh},after:#{after_refresh},reads:#{fresh_store.read_count}"
+
+# 5. Outage resilience: DB down before first load, recovers, then down after load, then recovers
+inner = SpinDial.memory_store
+inner.write_on("new_editor")
+flaky = FlakyStore.new(inner)
+flaky.failing = true
+errors = []
+outage_clock = SpinDial::ManualClock.new(0.0)
+resilient = SpinDial.new(
+  flaky,
+  flags: %w[new_editor],
+  refresh_seconds: 5.0,
+  clock: outage_clock,
+  on_error: ->(e) { errors << e.message }
+)
+
+r1 = resilient.on?("new_editor", 1)
+outage_clock.advance(10.0)
+r2 = resilient.on?("new_editor", 1)
+puts "outage_before_load=#{r1},#{r2} errors=#{errors.length}"
+
+flaky.failing = false
+outage_clock.advance(5.0)
+r3 = resilient.on?("new_editor", 1)
+
+flaky.failing = true
+inner.write_off("new_editor")
+outage_clock.advance(5.0)
+r4 = resilient.on?("new_editor", 1)
+outage_clock.advance(5.0)
+r5 = resilient.on?("new_editor", 1)
+puts "outage_after_load=recovered:#{r3},kept:#{r4},#{r5} errors=#{errors.length}"
+
+flaky.failing = false
+outage_clock.advance(5.0)
+puts "outage_recovered_again=#{resilient.on?("new_editor", 1)}"
+
+# 6. Concurrent threads: two changes at once both survive
+t_store = SpinDial.memory_store
+t_dial = SpinDial.new(t_store, flags: %w[new_editor], refresh_seconds: 0.0)
+t1 = Thread.new { t_dial.allow("new_editor", 101) }
+t2 = Thread.new { t_dial.allow("new_editor", 202) }
+t3 = Thread.new { t_dial.set("new_editor", percent: 12.5) }
+t1.join
+t2.join
+t3.join
+st = t_dial.status("new_editor")
+puts "threads_both_survive=#{st.allowed_ids.join(",")} pct=#{st.percent}"
+
+# 7. RoadCLI operator commands
+cli = FakeCLI.new
+out = CaptureIO.new
+err = CaptureIO.new
+cli_dial = SpinDial.new(SpinDial.memory_store, flags: %w[new_editor fast_search])
+SpinDial::RoadCLI.register(cli, cli_dial, out:, err:)
+c1 = cli.run("dial set", %w[new_editor 5.25])
+c2 = cli.run("dial allow", %w[new_editor 42])
+c3 = cli.run("dial on", %w[fast_search])
+c4 = cli.run("dial list", [])
+c5 = cli.run("dial disallow", %w[new_editor 42])
+c6 = cli.run("dial off", %w[new_editor])
+c_bad = cli.run("dial set", %w[new_editor nope])
+c_unk = cli.run("dial on", %w[unknown_flag])
+puts "cli_codes=#{c1},#{c2},#{c3},#{c4},#{c5},#{c6},#{c_bad},#{c_unk}"
+puts "cli_out=#{out.lines.join(" | ")}"
+puts "cli_err=#{err.lines.join(" | ")}"
+
+# 8. Validation guards
+puts "guard_unknown=#{refusal { dial.on?("typo", 1) }}"
+puts "guard_empty_flags=#{refusal { SpinDial.new(store, flags: []) }}"
+puts "guard_pct_high=#{refusal { dial.set("new_editor", percent: 101) }}"
+puts "guard_pct_step=#{refusal { dial.set("new_editor", percent: 1.005) }}"
+puts "guard_actor_empty=#{refusal { dial.allow("new_editor", "") }}"
+puts "guard_refresh_neg=#{refusal { SpinDial.new(store, flags: %w[a], refresh_seconds: -1) }}"

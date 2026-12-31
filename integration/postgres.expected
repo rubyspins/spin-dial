@@ -1,0 +1,7 @@
+pg_basic=true,true,true,false
+pg_100k_reads=1 hits=5070
+pg_conn_b_initial=false
+pg_conn_b_before=false
+pg_conn_b_after=true
+pg_concurrent_survive=true
+pg_off_wins=false,false
